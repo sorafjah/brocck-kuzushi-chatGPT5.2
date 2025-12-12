@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>ブロック崩し</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: rgba(255,255,255,0.08);
+      --text: rgba(255,255,255,0.92);
+      --muted: rgba(255,255,255,0.70);
+      --accent: rgba(255,255,255,0.14);
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      height: 100%;
+      margin: 0;
+      background: radial-gradient(1200px 800px at 50% 0%, #16244d 0%, var(--bg) 55%, #070a14 100%);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans JP", "Hiragino Kaku Gothic ProN", Meiryo, sans-serif;
+      overflow: hidden;
+    }
+    .wrap {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      gap: 10px;
+      padding: 12px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .hud {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .chip {
+      background: var(--panel);
+      border: 1px solid var(--accent);
+      border-radius: 999px;
+      padding: 6px 10px;
+      font-size: 14px;
+      color: var(--muted);
+      backdrop-filter: blur(6px);
+    }
+    .chip b { color: var(--text); font-weight: 700; }
+
+    .btns { display: flex; gap: 8px; align-items: center; }
+    button {
+      appearance: none;
+      border: 1px solid var(--accent);
+      background: var(--panel);
+      color: var(--text);
+      border-radius: 12px;
+      padding: 8px 12px;
+      font-weight: 650;
+      cursor: pointer;
+      backdrop-filter: blur(6px);
+    }
+    button:active { transform: translateY(1px); }
+
+    .stage {
+      position: relative;
+      border-radius: 18px;
+      overflow: hidden;
+      border: 1px solid rgba(255,255,255,0.12);
+      background: linear-gradient(180deg, rgba(255,255,255,0.05), rgba(255,255,255,0.02));
+      box-shadow: 0 18px 60px rgba(0,0,0,0.5);
+    }
+
+    canvas { display: block; width: 100%; height: 100%; }
+
+    footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      color: var(--muted);
+      font-size: 12px;
+      opacity: 0.95;
+    }
+
+    .hint {
+      background: rgba(255,255,255,0.06);
+      border: 1px dashed rgba(255,255,255,0.16);
+      border-radius: 14px;
+      padding: 8px 10px;
+    }
+
+    /* モバイル時は操作ガイドを少し大きめに */
+    @media (max-width: 520px) {
+      .chip { font-size: 13px; }
+      button { padding: 9px 12px; }
+      footer { font-size: 11px; }
+    }
+
+    /* 画面中央のメッセージ */
+    .overlay {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      pointer-events: none;
+    }
+    .card {
+      max-width: min(520px, 92vw);
+      background: rgba(0,0,0,0.45);
+      border: 1px solid rgba(255,255,255,0.16);
+      border-radius: 18px;
+      padding: 16px 18px;
+      text-align: center;
+      backdrop-filter: blur(8px);
+      box-shadow: 0 20px 70px rgba(0,0,0,0.55);
+    }
+    .card h1 { margin: 0 0 6px; font-size: 18px; letter-spacing: 0.02em; }
+    .card p  { margin: 0; color: rgba(255,255,255,0.80); line-height: 1.55; }
+    .kbd { display: inline-block; padding: 2px 8px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.18); background: rgba(255,255,255,0.08); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="hud">
+        <div class="chip">スコア: <b id="score">0</b></div>
+        <div class="chip">ライフ: <b id="lives">3</b></div>
+        <div class="chip">レベル: <b id="level">1</b></div>
+      </div>
+      <div class="btns">
+        <button id="btnPause" title="Pでも切り替え">⏸ / ▶</button>
+        <button id="btnRestart" title="Rでもリスタート">↻ リスタート</button>
+      </div>
+    </header>
+
+    <div class="stage" id="stage">
+      <canvas id="c"></canvas>
+      <div class="overlay" id="overlay" aria-hidden="true">
+        <div class="card" id="overlayCard" style="display:none;">
+          <h1 id="overlayTitle">ブロック崩し</h1>
+          <p id="overlayText">クリック/タップで開始</p>
+        </div>
+      </div>
+    </div>
+
+    <footer>
+      <div class="hint">操作: <span class="kbd">マウス/指</span>でバー移動 / <span class="kbd">Space</span>で開始 / <span class="kbd">P</span>一時停止 / <span class="kbd">R</span>リスタート</div>
+      <div>© Block Breaker (single-file)</div>
+    </footer>
+  </div>
+
+<script>
+(() => {
+  /**
+   * 1ファイルのブロック崩し
+   * - 画面サイズに合わせて自動リサイズ
+   * - マウス/タッチでパドル移動
+   * - Spaceで開始（ボールをリリース）
+   * - Pで一時停止
+   * - Rでリスタート
+   */
+
+  const canvas = document.getElementById('c');
+  const stage = document.getElementById('stage');
+  const ctx = canvas.getContext('2d');
+
+  const $score = document.getElementById('score');
+  const $lives = document.getElementById('lives');
+  const $level = document.getElementById('level');
+  const btnPause = document.getElementById('btnPause');
+  const btnRestart = document.getElementById('btnRestart');
+
+  const overlayCard = document.getElementById('overlayCard');
+  const overlayTitle = document.getElementById('overlayTitle');
+  const overlayText = document.getElementById('overlayText');
+
+  // ===== ゲーム設定 =====
+  const STATE = {
+    READY: 'ready',     // まだ開始してない（ボールがパドルに乗ってる）
+    PLAY: 'play',
+    PAUSE: 'pause',
+    CLEAR: 'clear',
+    OVER: 'over',
+  };
+
+  const game = {
+    state: STATE.READY,
+    score: 0,
+    lives: 3,
+    level: 1,
+    // 物理系
+    dtClamp: 1/30,
+    lastT: 0,
+  };
+
+  // ステージ座標（canvas内）
+  const world = {
+    w: 800,
+    h: 600,
+    pad: 16,
+  };
+
+  // パドル
+  const paddle = {
+    x: 0,
+    y: 0,
+    w: 120,
+    h: 14,
+    targetX: 0,
+    maxSpeed: 1100, // px/s
+  };
+
+  // ボール
+  const ball = {
+    x: 0,
+    y: 0,
+    r: 8,
+    vx: 0,
+    vy: 0,
+    stuck: true, // READYのときパドルにくっつく
+    speedBase: 520,
+  };
+
+  // ブロック
+  const bricks = {
+    rows: 6,
+    cols: 10,
+    gap: 8,
+    top: 72,
+    h: 22,
+    left: 0,
+    w: 0,
+    list: [],
+    alive: 0,
+  };
+
+  // 見た目
+  const theme = {
+    bgStars: 45,
+  };
+
+  // ちょい演出
+  const particles = [];
+
+  // ===== リサイズ =====
+  function resize() {
+    const rect = stage.getBoundingClientRect();
+    const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+
+    canvas.width = Math.floor(rect.width * dpr);
+    canvas.height = Math.floor(rect.height * dpr);
+    canvas.style.width = rect.width + 'px';
+    canvas.style.height = rect.height + 'px';
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // worldは「論理サイズ」としてステージの見た目に合わせて更新
+    world.w = rect.width;
+    world.h = rect.height;
+
+    // パドル位置
+    paddle.y = world.h - world.pad - paddle.h;
+    paddle.x = clamp(paddle.x, world.pad, world.w - world.pad - paddle.w);
+    paddle.targetX = clamp(paddle.targetX, world.pad, world.w - world.pad - paddle.w);
+
+    // ブロック幅を計算
+    const usableW = world.w - world.pad*2;
+    bricks.w = Math.floor((usableW - (bricks.cols - 1) * bricks.gap) / bricks.cols);
+    bricks.left = world.pad + (usableW - (bricks.cols * bricks.w + (bricks.cols - 1) * bricks.gap)) / 2;
+
+    // ボールがREADYでパドルにくっついてるときは追従
+    if (ball.stuck) stickBallToPaddle();
+  }
+
+  window.addEventListener('resize', resize);
+
+  // ===== ユーティリティ =====
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  function rand(a, b) { return a + Math.random() * (b - a); }
+  function sign(v) { return v < 0 ? -1 : 1; }
+
+  // ===== 初期化 =====
+  function resetAll() {
+    game.score = 0;
+    game.lives = 3;
+    game.level = 1;
+    setState(STATE.READY);
+    initLevel(game.level);
+    updateHUD();
+  }
+
+  function initLevel(level) {
+    // レベルに応じて少し難しく
+    bricks.rows = clamp(5 + Math.floor((level - 1) * 0.6), 5, 10);
+    bricks.cols = clamp(10 + Math.floor((level - 1) * 0.3), 10, 12);
+    bricks.h = 22;
+    bricks.gap = 8;
+    bricks.top = Math.round(world.pad + 56);
+
+    // パドル/ボール調整
+    paddle.w = clamp(140 - (level - 1) * 8, 86, 160);
+    paddle.h = 14;
+
+    ball.r = 8;
+    ball.speedBase = clamp(520 + (level - 1) * 24, 520, 820);
+
+    // パドルを中央
+    paddle.x = (world.w - paddle.w) / 2;
+    paddle.targetX = paddle.x;
+    paddle.y = world.h - world.pad - paddle.h;
+
+    // ボール初期
+    ball.stuck = true;
+    ball.vx = 0;
+    ball.vy = 0;
+    stickBallToPaddle();
+
+    // ブロック生成
+    bricks.list = [];
+    bricks.alive = 0;
+
+    const usableW = world.w - world.pad*2;
+    bricks.w = Math.floor((usableW - (bricks.cols - 1) * bricks.gap) / bricks.cols);
+    bricks.left = world.pad + (usableW - (bricks.cols * bricks.w + (bricks.cols - 1) * bricks.gap)) / 2;
+
+    for (let r = 0; r < bricks.rows; r++) {
+      for (let c = 0; c < bricks.cols; c++) {
+        const x = bricks.left + c * (bricks.w + bricks.gap);
+        const y = bricks.top + r * (bricks.h + bricks.gap);
+        // 耐久（上段ほど硬い）
+        const hp = clamp(1 + Math.floor((bricks.rows - 1 - r) / 3) + Math.floor((level - 1) / 4), 1, 4);
+        bricks.list.push({ x, y, w: bricks.w, h: bricks.h, hp });
+        bricks.alive++;
+      }
+    }
+
+    particles.length = 0;
+  }
+
+  function stickBallToPaddle() {
+    ball.x = paddle.x + paddle.w / 2;
+    ball.y = paddle.y - ball.r - 1;
+  }
+
+  function updateHUD() {
+    $score.textContent = String(game.score);
+    $lives.textContent = String(game.lives);
+    $level.textContent = String(game.level);
+  }
+
+  function setState(s) {
+    game.state = s;
+    if (s === STATE.READY) {
+      showOverlay('ブロック崩し', 'クリック/タップ、または Space で開始');
+    } else if (s === STATE.PAUSE) {
+      showOverlay('一時停止', 'P または ⏸/▶ で再開');
+    } else if (s === STATE.CLEAR) {
+      showOverlay('クリア！', 'クリック/タップ、または Space で次のレベルへ');
+    } else if (s === STATE.OVER) {
+      showOverlay('ゲームオーバー', 'クリック/タップ、または R でリスタート');
+    } else {
+      hideOverlay();
+    }
+  }
+
+  function showOverlay(title, text) {
+    overlayTitle.textContent = title;
+    overlayText.textContent = text;
+    overlayCard.style.display = 'block';
+  }
+  function hideOverlay() {
+    overlayCard.style.display = 'none';
+  }
+
+  // ===== 入力（マウス/タッチ） =====
+  function setPaddleTargetFromClientX(clientX) {
+    const rect = canvas.getBoundingClientRect();
+    const x = (clientX - rect.left);
+    paddle.targetX = clamp(x - paddle.w / 2, world.pad, world.w - world.pad - paddle.w);
+  }
+
+  stage.addEventListener('mousemove', (e) => {
+    setPaddleTargetFromClientX(e.clientX);
+  });
+
+  stage.addEventListener('touchstart', (e) => {
+    if (e.touches && e.touches[0]) setPaddleTargetFromClientX(e.touches[0].clientX);
+  }, { passive: true });
+
+  stage.addEventListener('touchmove', (e) => {
+    if (e.touches && e.touches[0]) setPaddleTargetFromClientX(e.touches[0].clientX);
+  }, { passive: true });
+
+  // タップ/クリックで開始・次レベル・リスタート
+  stage.addEventListener('pointerdown', () => {
+    if (game.state === STATE.READY) {
+      releaseBall();
+      setState(STATE.PLAY);
+    } else if (game.state === STATE.CLEAR) {
+      nextLevel();
+    } else if (game.state === STATE.OVER) {
+      resetAll();
+    } else if (game.state === STATE.PAUSE) {
+      setState(STATE.PLAY);
+    }
+  });
+
+  // キーボード
+  window.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    if (k === 'p') {
+      togglePause();
+    } else if (k === 'r') {
+      resetAll();
+    } else if (k === ' ' || k === 'spacebar') {
+      e.preventDefault();
+      if (game.state === STATE.READY) {
+        releaseBall();
+        setState(STATE.PLAY);
+      } else if (game.state === STATE.CLEAR) {
+        nextLevel();
+      } else if (game.state === STATE.PAUSE) {
+        setState(STATE.PLAY);
+      } else if (game.state === STATE.OVER) {
+        resetAll();
+      }
+    }
+  });
+
+  // ボタン
+  btnPause.addEventListener('click', togglePause);
+  btnRestart.addEventListener('click', () => resetAll());
+
+  function togglePause() {
+    if (game.state === STATE.PLAY) setState(STATE.PAUSE);
+    else if (game.state === STATE.PAUSE) setState(STATE.PLAY);
+  }
+
+  // ===== ゲーム進行 =====
+  function releaseBall() {
+    if (!ball.stuck) return;
+    ball.stuck = false;
+
+    // ちょい斜めに飛ばす（上下どっちに行くかは常に上へ）
+    const angle = rand(-0.9, 0.9); // -~+ で左右
+    const sp = ball.speedBase;
+    ball.vx = Math.sin(angle) * sp;
+    ball.vy = -Math.cos(angle) * sp;
+  }
+
+  function loseLife() {
+    game.lives -= 1;
+    updateHUD();
+    if (game.lives <= 0) {
+      setState(STATE.OVER);
+      return;
+    }
+    // READYに戻して再開待ち
+    ball.stuck = true;
+    ball.vx = 0;
+    ball.vy = 0;
+    stickBallToPaddle();
+    setState(STATE.READY);
+  }
+
+  function nextLevel() {
+    game.level += 1;
+    updateHUD();
+    setState(STATE.READY);
+    initLevel(game.level);
+  }
+
+  function addScore(v) {
+    game.score += v;
+    updateHUD();
+  }
+
+  // ===== 衝突判定 =====
+  function circleRectHit(cx, cy, r, rx, ry, rw, rh) {
+    // 最近点
+    const nx = clamp(cx, rx, rx + rw);
+    const ny = clamp(cy, ry, ry + rh);
+    const dx = cx - nx;
+    const dy = cy - ny;
+    return (dx*dx + dy*dy) <= r*r;
+  }
+
+  function bounceBallOffRect(rect) {
+    // どっち側に当たったか推定（簡易）
+    const prevX = ball.x - ball.vx * 0.016;
+    const prevY = ball.y - ball.vy * 0.016;
+
+    const left = rect.x;
+    const right = rect.x + rect.w;
+    const top = rect.y;
+    const bottom = rect.y + rect.h;
+
+    const wasLeft = prevX <= left - ball.r;
+    const wasRight = prevX >= right + ball.r;
+    const wasAbove = prevY <= top - ball.r;
+    const wasBelow = prevY >= bottom + ball.r;
+
+    // 基本は反転。角っぽい時は大きい方を優先。
+    let flipX = false, flipY = false;
+
+    if (wasLeft || wasRight) flipX = true;
+    if (wasAbove || wasBelow) flipY = true;
+
+    if (!flipX && !flipY) {
+      // はっきりしない時：どっちに食い込んだかで決める
+      const cx = clamp(ball.x, left, right);
+      const cy = clamp(ball.y, top, bottom);
+      const dx = ball.x - cx;
+      const dy = ball.y - cy;
+      if (Math.abs(dx) > Math.abs(dy)) flipX = true; else flipY = true;
+    }
+
+    if (flipX) ball.vx *= -1;
+    if (flipY) ball.vy *= -1;
+  }
+
+  // ===== パーティクル =====
+  function spawnBurst(x, y, n) {
+    for (let i = 0; i < n; i++) {
+      particles.push({
+        x, y,
+        vx: rand(-220, 220),
+        vy: rand(-260, 120),
+        life: rand(0.25, 0.55),
+        r: rand(1.5, 3.2),
+      });
+    }
+  }
+
+  // ===== 描画 =====
+  function draw() {
+    // 背景
+    ctx.clearRect(0, 0, world.w, world.h);
+
+    // うっすら星
+    ctx.save();
+    ctx.globalAlpha = 0.10;
+    for (let i = 0; i < theme.bgStars; i++) {
+      const x = (i * 97) % world.w;
+      const y = (i * 131) % world.h;
+      const s = 1 + (i % 3) * 0.7;
+      ctx.beginPath();
+      ctx.arc(x, y, s, 0, Math.PI*2);
+      ctx.fillStyle = 'white';
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // ブロック
+    for (const b of bricks.list) {
+      if (b.hp <= 0) continue;
+      const hp = b.hp;
+      // hpで明るさを変える（色指定はCSSっぽく、キャンバスは白系）
+      const a = 0.10 + hp * 0.08;
+      ctx.fillStyle = `rgba(255,255,255,${a})`;
+      ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+      roundRect(b.x, b.y, b.w, b.h, 8, true, true);
+
+      // hp表示（小さめ）
+      if (hp >= 2) {
+        ctx.fillStyle = 'rgba(255,255,255,0.55)';
+        ctx.font = '12px system-ui, -apple-system, "Noto Sans JP", "Hiragino Kaku Gothic ProN", Meiryo, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(hp), b.x + b.w/2, b.y + b.h/2 + 0.5);
+      }
+    }
+
+    // パドル
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+    roundRect(paddle.x, paddle.y, paddle.w, paddle.h, 10, true, false);
+
+    // ボール
+    ctx.beginPath();
+    ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI*2);
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.fill();
+
+    // パーティクル
+    ctx.save();
+    for (const p of particles) {
+      ctx.globalAlpha = clamp(p.life * 2.2, 0, 0.7);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI*2);
+      ctx.fillStyle = 'white';
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 枠
+    ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(world.pad, world.pad, world.w - world.pad*2, world.h - world.pad*2);
+
+    // READY時はガイド線（ボールの軌道っぽい雰囲気）
+    if (game.state === STATE.READY && ball.stuck) {
+      ctx.save();
+      ctx.globalAlpha = 0.25;
+      ctx.setLineDash([6, 8]);
+      ctx.beginPath();
+      ctx.moveTo(ball.x, ball.y);
+      ctx.lineTo(ball.x, world.pad + 16);
+      ctx.strokeStyle = 'rgba(255,255,255,0.32)';
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function roundRect(x, y, w, h, r, fill, stroke) {
+    const rr = Math.min(r, w/2, h/2);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+    if (fill) ctx.fill();
+    if (stroke) ctx.stroke();
+  }
+
+  // ===== 更新 =====
+  function update(dt) {
+    // パドルはターゲットへ追従（ぬるっと）
+    const dx = paddle.targetX - paddle.x;
+    const maxMove = paddle.maxSpeed * dt;
+    if (Math.abs(dx) <= maxMove) paddle.x = paddle.targetX;
+    else paddle.x += sign(dx) * maxMove;
+
+    paddle.x = clamp(paddle.x, world.pad, world.w - world.pad - paddle.w);
+
+    // ボール
+    if (ball.stuck) {
+      stickBallToPaddle();
+    } else {
+      ball.x += ball.vx * dt;
+      ball.y += ball.vy * dt;
+
+      // 壁反射（枠の内側）
+      const left = world.pad + ball.r;
+      const right = world.w - world.pad - ball.r;
+      const top = world.pad + ball.r;
+      const bottom = world.h - world.pad - ball.r;
+
+      if (ball.x < left) { ball.x = left; ball.vx *= -1; }
+      if (ball.x > right) { ball.x = right; ball.vx *= -1; }
+      if (ball.y < top) { ball.y = top; ball.vy *= -1; }
+
+      // 下に落ちた
+      if (ball.y > bottom + 30) {
+        loseLife();
+        return;
+      }
+
+      // パドル衝突
+      const padRect = { x: paddle.x, y: paddle.y, w: paddle.w, h: paddle.h };
+      if (circleRectHit(ball.x, ball.y, ball.r, padRect.x, padRect.y, padRect.w, padRect.h) && ball.vy > 0) {
+        // 反射角：パドル中心からのずれで左右に
+        const hit = (ball.x - (paddle.x + paddle.w / 2)) / (paddle.w / 2);
+        const clamped = clamp(hit, -1, 1);
+        const sp = Math.hypot(ball.vx, ball.vy);
+
+        // 上向きに
+        const angle = clamped * 0.95; // 左右
+        ball.vx = Math.sin(angle) * sp;
+        ball.vy = -Math.abs(Math.cos(angle) * sp);
+
+        // めり込み防止
+        ball.y = paddle.y - ball.r - 0.5;
+      }
+
+      // ブロック衝突（当たったら1個だけ処理）
+      for (const b of bricks.list) {
+        if (b.hp <= 0) continue;
+        if (circleRectHit(ball.x, ball.y, ball.r, b.x, b.y, b.w, b.h)) {
+          // バウンド
+          bounceBallOffRect(b);
+
+          b.hp -= 1;
+          addScore(10);
+          spawnBurst(ball.x, ball.y, 8);
+
+          if (b.hp <= 0) {
+            bricks.alive -= 1;
+            addScore(25);
+            spawnBurst(b.x + b.w/2, b.y + b.h/2, 12);
+          }
+
+          // 少しずつ加速（上限あり）
+          const sp = Math.hypot(ball.vx, ball.vy);
+          const sp2 = clamp(sp * 1.005, ball.speedBase * 0.8, ball.speedBase * 1.25);
+          const s = sp2 / (sp || 1);
+          ball.vx *= s;
+          ball.vy *= s;
+
+          break;
+        }
+      }
+
+      // クリア
+      if (bricks.alive <= 0) {
+        setState(STATE.CLEAR);
+        ball.stuck = true;
+        ball.vx = 0;
+        ball.vy = 0;
+        stickBallToPaddle();
+        return;
+      }
+    }
+
+    // パーティクル
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.life -= dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 520 * dt;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+  }
+
+  // ===== ループ =====
+  function loop(t) {
+    const now = t / 1000;
+    let dt = now - (game.lastT || now);
+    game.lastT = now;
+    dt = Math.min(dt, game.dtClamp);
+
+    if (game.state === STATE.PLAY) {
+      update(dt);
+    } else {
+      // READY/PAUSE/CLEAR/OVERはパドルだけ追従＆パーティクル減衰だけ
+      update(Math.min(dt, 1/60));
+      if (game.state !== STATE.PLAY) {
+        // ボールは基本停止（READY/CLEAR/OVERはstuckにしてある想定）
+        if (game.state === STATE.PAUSE) {
+          // 何もしない
+        }
+      }
+    }
+
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  // ===== 起動 =====
+  resize();
+  resetAll();
+  requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
